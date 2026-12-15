@@ -189,9 +189,9 @@ if (constants.FULL_SCREEN == True):
 # open UART
 is_UART_connect = False # define flag about UART state
 try:
-    arduinoData = serial.Serial('/dev/ttyUSB0', constants.BOUDRATE)
+    arduinoData = serial.Serial('/dev/ttyUSB0', constants.BAUDRATE)
     print ('port opend')
-    print(constants.BOUDRATE)
+    print(constants.BAUDRATE)
     is_UART_connect = True
 except Exception as e:
     is_UART_connect = False

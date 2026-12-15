@@ -9,4 +9,4 @@ fi
 #-> Go to the directory of this script
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-./src/main.py
+python3 src/main.py
