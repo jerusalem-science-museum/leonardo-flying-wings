@@ -31,7 +31,12 @@ CAL_TIMEOUT_SEC = 8.0     # time allowed to collect samples (after Arduino boot)
 # Serial
 BOOT_DELAY_SEC = 2.0      # Arduino usually resets when the port opens
 RECONNECT_SEC = 2.0       # retry interval when the sensor is unplugged
-NO_DATA_SEC = 2.0         # port is open but silent for this long = "No data"
+NO_DATA_SEC = 2.0         # port is open but silent for this long = Arduino not responding
+
+# Telling "Arduino unplugged" apart from "HX711 sensor unplugged"
+SENSOR_ERROR_LINE = "ERR:HX711"   # sent by the firmware when the HX711 does not answer
+STUCK_SEC = 1.5                   # a real HX711 always has noise; an identical value
+STUCK_MIN_SAMPLES = 8             # for this long (and this many samples) = fake data
 
 # Signal processing
 FILTER_ALPHA = 0.4                # smoothing per new sample (higher = faster response)
@@ -51,6 +56,21 @@ class QuitRequested(Exception):
 # -----------------------------------------------------------------------------
 # Serial sensor
 # -----------------------------------------------------------------------------
+class SensorStatus:
+    OK = "ok"
+    STARTING = "starting"                          # port just opened, waiting for first data
+    ARDUINO_DISCONNECTED = "arduino_disconnected"  # no serial port (USB unplugged)
+    ARDUINO_SILENT = "arduino_silent"              # port open, but nothing arrives at all
+    SENSOR_DISCONNECTED = "sensor_disconnected"    # Arduino alive, HX711 not answering
+
+
+STATUS_MESSAGES = {
+    SensorStatus.ARDUINO_DISCONNECTED: "Arduino not connected (USB) - retrying...",
+    SensorStatus.ARDUINO_SILENT: "Arduino not responding - reconnect USB / check firmware",
+    SensorStatus.SENSOR_DISCONNECTED: "Weight sensor (HX711) not connected - check wiring to Arduino",
+}
+
+
 class Sensor:
     """Reads numeric lines from the Arduino, survives unplug/replug."""
 
@@ -60,7 +80,16 @@ class Sensor:
         self.last_attempt = -1e9
         self.flushed = False
         self.skip = 0
-        self.last_data = 0.0
+        self._reset_tracking()
+
+    def _reset_tracking(self):
+        now = time.time()
+        self.last_data = 0.0    # last valid numeric reading
+        self.last_line = 0.0    # last line of any kind (proves the Arduino is alive)
+        self.last_error = 0.0   # last "HX711 missing" report from the firmware
+        self.last_value = None
+        self.last_change = now  # when the reading last changed
+        self.same_count = 0     # readings in a row identical to last_value
 
     @staticmethod
     def candidate_ports():
@@ -72,12 +101,23 @@ class Sensor:
     def connected(self):
         return self.ser is not None and self.ser.is_open
 
-    def no_data(self):
-        """True if the port is open but nothing has arrived for NO_DATA_SEC."""
+    def status(self):
+        """Which part of the chain is working: USB/Arduino, then the HX711 sensor."""
         if not self.connected():
-            return False
-        since = max(self.last_data, self.opened_at + BOOT_DELAY_SEC)
-        return time.time() - since > NO_DATA_SEC
+            return SensorStatus.ARDUINO_DISCONNECTED
+        now = time.time()
+        since_line = max(self.last_line, self.opened_at + BOOT_DELAY_SEC)
+        if now - since_line > NO_DATA_SEC:
+            return SensorStatus.ARDUINO_SILENT
+        if self.last_line == 0.0:
+            return SensorStatus.STARTING
+        # Firmware reported the HX711 missing more recently than any real reading
+        if self.last_error > self.last_data:
+            return SensorStatus.SENSOR_DISCONNECTED
+        # Old firmware / floating pin: the same value over and over is not a real sensor
+        if self.same_count >= STUCK_MIN_SAMPLES and now - self.last_change > STUCK_SEC:
+            return SensorStatus.SENSOR_DISCONNECTED
+        return SensorStatus.OK
 
     def _try_open(self):
         for port in self.candidate_ports():
@@ -85,7 +125,7 @@ class Sensor:
                 self.ser = serial.Serial(port, constants.BAUDRATE, timeout=0.01)
                 self.opened_at = time.time()
                 self.flushed = False
-                self.last_data = 0.0
+                self._reset_tracking()
                 print(f"Port {port} opened at {constants.BAUDRATE} baud.")
                 return True
             except (serial.SerialException, OSError) as e:
@@ -127,17 +167,31 @@ class Sensor:
                 if self.skip > 0:
                     self.skip -= 1
                     continue
+                line = raw.decode('utf-8', errors='ignore').strip()
+                if not line:
+                    continue
+                now = time.time()
+                self.last_line = now
+                if line.startswith(SENSOR_ERROR_LINE):
+                    self.last_error = now
+                    continue
                 try:
-                    val = float(raw.decode('utf-8', errors='ignore').strip())
+                    val = float(line)
                 except ValueError:
                     continue  # bad line: skip only this one
                 if not math.isfinite(val):
                     continue
                 if val >= 2 ** 31:
                     val -= 2 ** 32  # undo uint32 wrap-around from the Arduino's offset
+                if val == self.last_value:
+                    self.same_count += 1
+                else:
+                    self.last_value = val
+                    self.last_change = now
+                    self.same_count = 0
                 values.append(val)
         except (serial.SerialException, OSError) as e:
-            print(f"Sensor disconnected: {e}")
+            print(f"Arduino disconnected: {e}")
             self.close()
         if values:
             self.last_data = time.time()
@@ -268,14 +322,19 @@ class App:
             self.draw_calibration()
             self.clock.tick(60)  # also stops the loop from spinning at 100% CPU
 
-        if len(samples) >= MIN_CAL_SAMPLES:
+        status = self.sensor.status()
+        # All-identical samples come from a floating/unplugged HX711, not a real load cell
+        fake = len(samples) >= MIN_CAL_SAMPLES and np.ptp(samples) == 0
+        if len(samples) >= MIN_CAL_SAMPLES and not fake and status == SensorStatus.OK:
             self.tara = float(np.median(samples))  # median ignores outliers
             self.calibrated = True
             print(f"Baseline (Tara) calibrated to {self.tara} from {len(samples)} samples.")
         else:
             self.tara = 0.0
             self.calibrated = False
-            print(f"Calibration failed ({len(samples)} samples). Will retry when the sensor is connected.")
+            reason = "constant readings" if fake else status
+            print(f"Calibration failed ({len(samples)} samples, {reason}). "
+                  f"Will retry when the sensor is connected.")
 
         self.filtered = self.tara
         self.baseline = self.tara
@@ -328,12 +387,8 @@ class App:
         offset = int(normalized * last * self.dh)
         screen.blit(self.images[idx], (self.pic_x, self.pic_y - offset))
 
-        # Status message if the sensor is not there
-        status = None
-        if not self.sensor.connected():
-            status = "Sensor not connected - retrying..."
-        elif self.sensor.no_data():
-            status = "No data from sensor - check HX711 wiring"
+        # Status message: says which part is missing (Arduino or the HX711 sensor)
+        status = STATUS_MESSAGES.get(self.sensor.status())
         if status:
             msg = self.status_font.render(status, True, constants.RED)
             screen.blit(msg, (10, screen.get_height() - msg.get_height() - 10))
@@ -344,12 +399,21 @@ class App:
     def run(self):
         self.calibrate()
         dt = 1.0 / FPS
+        last_status = None
 
         while True:
             self.handle_events()
 
-            if self.recalibrate or (
-                    not self.calibrated and self.sensor.connected() and not self.sensor.no_data()):
+            status = self.sensor.status()
+            if status != last_status:
+                print(f"Sensor status: {status}")
+                last_status = status
+            if status in STATUS_MESSAGES and self.calibrated:
+                # Arduino or HX711 lost: the old baseline is no longer valid
+                self.calibrated = False
+                self.y_data.append(0.0)  # let the dragon rest instead of freezing mid-flap
+
+            if self.recalibrate or (not self.calibrated and status == SensorStatus.OK):
                 self.recalibrate = False
                 self.calibrate()
                 dt = 1.0 / FPS

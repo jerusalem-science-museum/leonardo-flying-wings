@@ -5,8 +5,12 @@ HX711::HX711(byte dout, byte pd_sck, byte gain) {
 	PD_SCK 	= pd_sck;
 	DOUT 	= dout;
 
+	CONNECTED = false;
+
 	pinMode(PD_SCK, OUTPUT);
-	pinMode(DOUT, INPUT);
+	// pull-up: if the HX711 is unplugged, DOUT reads HIGH ("not ready")
+	// instead of floating and producing fake readings
+	pinMode(DOUT, INPUT_PULLUP);
 
 	set_gain(gain);
 }
@@ -33,12 +37,25 @@ void HX711::set_gain(byte gain) {
 	}
 
 	digitalWrite(PD_SCK, LOW);
-	read();
+	// No read() here: this runs from the global constructor, before setup(),
+	// where millis() does not run yet and a missing HX711 would hang forever.
+	// The gain is applied by the first read() in setup().
+}
+
+bool HX711::connected() {
+	return CONNECTED;
 }
 
 long HX711::read() {
-	// wait for the chip to become ready
-	while (!is_ready());
+	// wait for the chip to become ready, but give up if it never answers
+	unsigned long start = millis();
+	while (!is_ready()) {
+		if (millis() - start >= HX711_TIMEOUT_MS) {
+			CONNECTED = false;
+			return 0;
+		}
+	}
+	CONNECTED = true;
 
     unsigned long value = 0;
     byte data[3] = { 0 };

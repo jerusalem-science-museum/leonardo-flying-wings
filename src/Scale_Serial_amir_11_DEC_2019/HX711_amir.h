@@ -7,12 +7,16 @@
 #include "WProgram.h"
 #endif
 
+// HX711 gives 10 or 80 samples/sec, so no sample for this long = HX711 disconnected
+#define HX711_TIMEOUT_MS	(500)
+
 class HX711
 {
 	private:
 		byte PD_SCK;	// Power Down and Serial Clock Input Pin
 		byte DOUT;		// Serial Data Output Pin
 		byte GAIN;		// amplification factor
+		bool CONNECTED;	// false if the last read() timed out
 		long OFFSET;	// used for tare weight
 		float SCALE;	// used to return weight in grams, kg, ounces, whatever
 
@@ -34,8 +38,12 @@ class HX711
 		// depending on the parameter, the channel is also set to either A or B
 		void set_gain(byte gain = 128);
 
-		// waits for the chip to be ready and returns a reading
+		// waits (up to HX711_TIMEOUT_MS) for the chip to be ready and returns a reading;
+		// on timeout returns 0 and connected() becomes false
 		long read();
+
+		// false if the HX711 did not answer on the last read() (unplugged / bad wiring)
+		bool connected();
 
 		// returns an average reading; times = how many times to read
 		long read_average(byte times = 10);

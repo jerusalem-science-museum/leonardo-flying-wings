@@ -37,7 +37,7 @@ P_A_F_C = (0, 0, 0)
 P_A_F_T = 3
 P_A_C = (255, 255, 255)
 
-BAUDRATE = 115200  # Serial communication baudrate (corrected spelling)
+BAUDRATE = 57600  # Serial communication baudrate (corrected spelling)
 LINE_COLOR = (0, 0, 255)
 SCREEN_COLOR = (155, 155, 100)
 SURFACE_COLOR = (155, 155, 100)
