@@ -39,11 +39,11 @@ STUCK_SEC = 1.5                   # a real HX711 always has noise; an identical 
 STUCK_MIN_SAMPLES = 8             # for this long (and this many samples) = fake data
 
 # Signal processing
-FILTER_ALPHA = 0.4                # smoothing per new sample (higher = faster response)
-BASELINE_TAU_SEC = 0.7            # standing still fades out over a few seconds; flapping keeps it up
-MIN_SCALE_SPAN = 20000.0
-DECAY_RATE = 0.98                 # how fast the scale relaxes after a big push
-DEAD_ZONE_FRAC = 0.02             # ignore effort below 2% of MIN_SCALE_SPAN
+FILTER_ALPHA = 0.15                # smoothing per new sample (higher = faster response)
+BASELINE_TAU_SEC = 1.5            # standing still fades out over a few seconds; flapping keeps it up
+MIN_SCALE_SPAN = 40000.0
+DECAY_RATE = 0.985                 # how fast the scale relaxes after a big push
+DEAD_ZONE_FRAC = 0.12             # ignore effort below 2% of MIN_SCALE_SPAN
 DEAD_ZONE = DEAD_ZONE_FRAC * MIN_SCALE_SPAN
 
 LABEL_MAX_WIDTH_FRAC = 0.9        # calibration label may use 90% of screen width
